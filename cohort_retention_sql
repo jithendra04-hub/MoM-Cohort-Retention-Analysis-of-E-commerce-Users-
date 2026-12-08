@@ -1,0 +1,116 @@
+DROP TABLE IF EXISTS orders CASCADE;
+DROP TABLE IF EXISTS users CASCADE;
+
+-- 1. Create Users Table
+CREATE TABLE users (
+    user_id VARCHAR(50) PRIMARY KEY,
+    signup_date DATE NOT NULL --
+);
+
+-- 2. Create Orders Table
+CREATE TABLE orders (
+    order_id VARCHAR(50) PRIMARY KEY,
+    user_id VARCHAR(50) REFERENCES users(user_id), --
+    product_id VARCHAR(50) REFERENCES products(product_id),
+    order_date DATE NOT NULL,
+    total_amount NUMERIC(10, 2)
+);
+
+
+-- Load CSV data (Replace '/path/to/' with your actual local file directory)
+COPY users(user_id, signup_date) 
+FROM 'C:\Users\Public\SQL_datasets\cohort_retention analysis\users_cleaned.csv' DELIMITER ',' CSV HEADER; --
+
+COPY orders(order_id, user_id, product_id, order_date, total_amount) 
+FROM 'C:\Users\Public\SQL_datasets\cohort_retention analysis\orders_cleaned.csv' DELIMITER ',' CSV HEADER;
+
+-- @block
+WITH user_cohorts AS (
+
+    -- Step 1: Assign each user to their signup cohort month
+    SELECT
+        user_id,
+        DATE_TRUNC('month', signup_date)::DATE AS cohort_month
+    FROM users
+
+),
+
+cohort_sizes AS (
+
+    -- Step 2: Calculate the starting size of each cohort
+    SELECT
+        cohort_month,
+        COUNT(DISTINCT user_id) AS total_users
+    FROM user_cohorts
+    GROUP BY cohort_month
+
+),
+
+user_activities AS (
+
+    -- Step 3: Map each order to the user's signup cohort,
+    -- while ignoring the repeated orders by the same user in a particular month using DISTINCT
+    -- Ignore orders that happened before signup
+
+    SELECT DISTINCT  -- [DISTINCT given this way throws out,      
+        o.user_id,   -- only if every single of the 3 selected column value matches an existing row]
+        uc.cohort_month,
+        DATE_TRUNC('month', o.order_date)::DATE AS order_month
+    FROM orders o
+    JOIN user_cohorts uc
+        ON o.user_id = uc.user_id  -- first JOIN is performed then only selected
+    JOIN users u
+        ON o.user_id = u.user_id
+    WHERE o.order_date >= u.signup_date  -- to remove logically imposssible sign-up data
+
+),
+
+cohort_retention_counts AS (
+
+    -- Step 4: Calculate month number and active users
+    -- For each signup cohort, how many of its customers were active at each month after signup?
+    SELECT
+        ua.cohort_month,
+        cs.total_users AS cohort_size, -- although the cs table is joined with ua, the column from cs is selcted by adding table prefix only
+
+        (
+            EXTRACT(YEAR FROM ua.order_month)
+            - EXTRACT(YEAR FROM ua.cohort_month)
+        ) * 12 -- years btw the cohort month/ sign-up month is counted and multiplied by 12 to get months btw them 
+        +
+        (
+            EXTRACT(MONTH FROM ua.order_month)
+            - EXTRACT(MONTH FROM ua.cohort_month) -- apart from the year gap btw them, month is also counted
+        ) AS month_number,
+
+        COUNT(DISTINCT ua.user_id) AS active_users -- [count is done only within the created group, this essentially makes as active users 
+                                                   -- DISTINCT is not really needed as while creaitng ua itself duplicates of same order month are removed]
+    FROM user_activities ua
+
+    JOIN cohort_sizes cs
+        ON ua.cohort_month = cs.cohort_month -- each value of cohort_month in ua is compared against the same in cs and joined 
+
+    GROUP BY             -- [groups are created before alising and selecting but after joining the tables
+        ua.cohort_month, -- the rows are grouped 3 values together...any rows with same columns will be grouped into 1 row]
+        cs.total_users, 
+        month_number
+
+)
+
+-- Step 5: actual retention months
+
+SELECT
+    cohort_month,
+    cohort_size,
+    month_number,
+    active_users,
+    ROUND(
+        (active_users::NUMERIC / cohort_size) * 100,
+        2
+    ) AS retention_rate_pct
+FROM cohort_retention_counts
+WHERE month_number > 0
+
+ORDER BY
+    cohort_month ASC,
+    month_number ASC;
