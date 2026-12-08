@@ -1,0 +1,180 @@
+import pandas as pd
+
+
+# ============================================================
+# 1. LOAD RAW DATA
+# ============================================================
+
+users = pd.read_csv(r"C:\Users\Public\SQL_datasets\cohort_retention analysis\users.csv")
+orders = pd.read_csv(r"C:\Users\Public\SQL_datasets\cohort_retention analysis\orders.csv")
+
+# ============================================================
+# 2. USERS TABLE CLEANING
+# Columns:
+# user_id, signup_date
+# ============================================================
+
+print(users.isnull().sum())
+print(users.duplicated().sum())
+
+# Remove completely duplicate rows
+users = users.drop_duplicates()
+
+# Remove rows with missing user_id or signup_date
+users = users.dropna(subset=["user_id", "signup_date"])
+
+# Remove extra spaces from user_id
+users["user_id"] = users["user_id"].astype(str).str.strip()
+
+# Convert signup_date to datetime
+users["signup_date"] = pd.to_datetime(
+    users["signup_date"],
+    format="%d-%m-%Y",
+    errors="coerce"
+)
+
+# Remove rows where date conversion failed
+users = users.dropna(subset=["signup_date"])
+
+# Each user_id should appear only once
+# Keep the first occurrence
+users = users.drop_duplicates(subset=["user_id"], keep="first")
+
+print(users.isnull().sum())
+print(users.duplicated().sum())
+
+# ============================================================
+# 3. ORDERS TABLE CLEANING
+# Columns:
+# order_id, user_id, product_id, order_date, total_amount
+# ============================================================
+
+print("Orders before cleaning:", len(orders))
+print(orders.isnull().sum())
+print(orders.duplicated().sum())
+
+# Remove completely duplicate rows
+orders = orders.drop_duplicates()
+
+# Remove rows missing critical values
+orders = orders.dropna(
+    subset=[
+        "order_id",
+        "user_id",
+        "order_date",
+        "total_amount"
+    ]
+)
+
+
+# Clean ID columns
+orders["order_id"] = orders["order_id"].astype(str).str.strip()
+
+orders["user_id"] = orders["user_id"].astype(str).str.strip()
+
+orders["product_id"] = orders["product_id"].astype(str).str.strip()
+
+# Convert order_date to datetime
+orders["order_date"] = pd.to_datetime(
+    orders["order_date"],
+    format="%Y-%m-%dT%H:%M:%S.%f",
+    errors="coerce"
+)
+
+
+# Convert total_amount to numeric
+orders["total_amount"] = pd.to_numeric(
+    orders["total_amount"],
+    errors="coerce"
+)
+
+print("Invalid order dates:", orders["order_date"].isna().sum())
+print("Invalid total amounts:", orders["total_amount"].isna().sum())
+
+orders = orders.dropna(
+    subset=["order_date", "total_amount"]
+)
+
+# Remove negative order amounts
+orders = orders[
+    orders["total_amount"] >= 0
+]
+
+
+# Each order_id should be unique
+orders = orders.drop_duplicates(
+    subset=["order_id"],
+    keep="first"
+)
+
+print(orders.isnull().sum())
+print(orders.duplicated().sum())
+
+# ============================================================
+# 4. REMOVE ORDERS WITH INVALID USER IDs
+# Foreign Key Validation
+# ============================================================
+
+orders = orders[
+    orders["user_id"].isin(users["user_id"])
+]
+
+# ============================================================
+# 5. CHECK ORDERS BEFORE SIGNUP
+# DO NOT DELETE THEM IMMEDIATELY
+# ============================================================
+
+orders_check = orders.merge(
+    users[
+        ["user_id", "signup_date"]
+    ],
+    on="user_id",
+    how="left"
+)
+
+invalid_date_orders = orders_check[
+    orders_check["order_date"] <
+    orders_check["signup_date"]
+]
+
+print(
+    "\nOrders occurring before signup:",
+    len(invalid_date_orders)
+)
+
+orders = orders_check[
+    orders_check["order_date"] >= orders_check["signup_date"]
+].drop(columns=["signup_date"])
+
+print("\nFinal Orders after cleaning:", len(orders))
+
+# ============================================================
+# 6. RESET INDEX
+# ============================================================
+
+users = users.reset_index(drop=True)
+
+orders = orders.reset_index(drop=True)
+
+
+# ============================================================
+# 7. EXPORT CLEANED DATA
+# ============================================================
+
+users.to_csv(
+    r"C:\Users\Public\SQL_datasets\cohort_retention analysis\users_cleaned.csv",
+    index=False
+)
+
+orders.to_csv(
+    r"C:\Users\Public\SQL_datasets\cohort_retention analysis\orders_cleaned.csv",
+    index=False
+)
+
+print("Data cleaning completed successfully!")
+
+print("\nFinal dataset sizes:")
+
+print("Users:", users.shape)
+
+print("Orders:", orders.shape)
